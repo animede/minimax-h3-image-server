@@ -76,6 +76,11 @@
       </div>
       <div class="refs" id="refs"></div>
       <button class="small" id="refs-clear" type="button" hidden title="参照画像をすべて外し、サーバーからも削除">参照をすべて取り消す</button>
+      <div id="angle-fld" hidden>
+        <label>アングル <span class="muted">(参照画像を別の向きから描き直します)</span></label>
+        <select id="angle"><option value="none">なし</option></select>
+        <div class="muted" id="angle-note" hidden>左右は絵から見た向きです。見上げは全身の絵になります。生成のときにアングルの英語の指示をプロンプトの後ろに足すので、プロンプトが空でも作れます。</div>
+      </div>
     </div>
     <div class="row3">
       <div><label>幅</label><input id="width" type="text" inputmode="numeric" value="2048"></div>
@@ -105,6 +110,7 @@
 const $ = (id) => document.getElementById(id);
 let refs = []; // {id, name, url}
 let currentJob = null;
+let angleNames = {}; // id -> 画面の名前(履歴の表示用)
 
 const TIPS = {
   t2i: "<b>書き方(本家 skill):</b> ①何の画像で何のためか → 主役とその状態 → スタイルの順。②配置を先に(主役の数・位置・視点・余白)。③画像に出す文字は<b>全文を引用符で</b>、位置と大小も。文字を出さないなら「The image contains no text, letters or numbers.」と書く。④「高級感」ではなく色・素材・光・質感で。英語 1〜数段落。",
@@ -222,12 +228,14 @@ $("go").addEventListener("click", async () => {
   let width, height;
   try { width = intField("width", "幅", 2048); height = intField("height", "高さ", 2048); }
   catch (e) { $("err").textContent = e.message; return; }
-  if (!$("prompt").value.trim()) { $("err").textContent = "プロンプトを入力してください"; return; }
+  const angle = $("mode").value === "edit" ? $("angle").value : "none";
+  if (!$("prompt").value.trim() && angle === "none") { $("err").textContent = "プロンプトを入力してください(edit ならアングルだけでも作れます)"; return; }
   if ($("mode").value === "edit" && refs.length === 0) { $("err").textContent = "編集には参照画像が 1 枚以上必要です"; return; }
   const body = {
-    mode: $("mode").value, prompt: $("prompt").value,
+    mode: $("mode").value, prompt: $("prompt").value.trim() === "" ? "" : $("prompt").value,
     width, height,
     conditions: $("mode").value === "edit" ? refs.map((r) => ({ asset_id: r.id })) : [],
+    angle,
   };
   if ($("steps").value) body.steps = parseInt($("steps").value, 10);
   if ($("area").value) body.generation_area = $("area").value;
@@ -280,7 +288,8 @@ async function loadJobs() {
     const tr = document.createElement("tr");
     const th = document.createElement("td");
     if (j.image_url) { const im = document.createElement("img"); im.className = "thumb"; im.src = j.image_url; im.style.cursor = "pointer"; im.onclick = () => window.open(j.image_url, "_blank"); makeDraggable(im, j.image_url); th.appendChild(im); }
-    const cells = [j.request.mode, j.request.width + "×" + j.request.height, j.steps_used ?? (j.request.steps ?? "既定"), j.status, j.generation_seconds ? j.generation_seconds + "s" : "", j.request.seed ?? ""];
+    const ang = j.request.angle && j.request.angle !== "none" ? " · " + (angleNames[j.request.angle] || j.request.angle) : "";
+    const cells = [j.request.mode + ang, j.request.width + "×" + j.request.height, j.steps_used ?? (j.request.steps ?? "既定"), j.status, j.generation_seconds ? j.generation_seconds + "s" : "", j.request.seed ?? ""];
     tr.appendChild(th); for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.appendChild(td); }
     const ops = document.createElement("td"); ops.className = "ops";
     if (j.image_url) {
@@ -321,9 +330,20 @@ async function loadStatus() {
     $("server-info").textContent = "既定 steps " + s.default_steps + " / キャンバス " + s.default_generation_area + " / device " + s.engine.device + " / TE " + s.engine.te_device;
   } catch (e) { $("hdr-status").textContent = "status 取得失敗"; }
 }
+async function loadAngles() {
+  // 一覧の出どころはサーバー(app/angles.py)。取れなければアングル欄は出さない
+  try {
+    const r = await fetch("/api/angles"); if (!r.ok) throw new Error("HTTP " + r.status);
+    const a = await r.json(); const sel = $("angle"); sel.textContent = "";
+    for (const x of a.angles) { const o = document.createElement("option"); o.value = x.id; o.textContent = x.ja; sel.appendChild(o); angleNames[x.id] = x.ja; }
+    sel.value = a.default || "none";
+    $("angle-fld").hidden = false;
+  } catch (e) { $("angle-fld").hidden = true; }
+}
+$("angle").addEventListener("change", () => { $("angle-note").hidden = $("angle").value === "none"; });
 $("refresh").addEventListener("click", loadJobs);
 updateTip();
-loadStatus(); loadJobs(); setInterval(loadStatus, 10000);
+loadStatus(); loadAngles().then(loadJobs); setInterval(loadStatus, 10000);
 </script>
 </body>
 </html>

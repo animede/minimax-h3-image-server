@@ -276,8 +276,8 @@ H3IMG_VRAM_FALLBACK=0 ./run.sh
 The selected profile appears in the startup log (`VRAM profile: ...`), in `/api/status` as `engine.profile`, and in
 job results as `profile`. Each `auto` setting follows the budget; explicitly set values take precedence.
 
-Browser UI: mode (t2i / reference edit), prompt, size, steps, canvas, seed, reference images (up to 16), history,
-download, delete. It follows the OS light/dark setting.
+Browser UI: mode (t2i / reference edit), prompt, size, steps, canvas, seed, reference images (up to 16), camera angle
+(reference edit only), history, download, delete. It follows the OS light/dark setting.
 
 API (asynchronous jobs):
 
@@ -293,17 +293,24 @@ API (asynchronous jobs):
 | GET | `/api/health` / `/api/status` | Status. `llm` in `/api/status` reports the prompt-enhancement LLM's connection state (`configured` / `ok` / `detail` / `latency_ms` / `models`, cached 30 s) |
 | DELETE | `/api/assets/{id}` | Delete an uploaded reference image (called by the UI's × / "clear all"; 409 while a queued or running job uses it) |
 | GET | `/api/llm/check` | Check the LLM now (`GET <base_url>/models`, bypassing the cache); the UI's "LLM 確認" link |
+| GET | `/api/angles` | Camera angles for `edit`: `{angles: [{id, ja, en}], default: "none"}`; the UI's "アングル" menu |
 
 ```json
 {"mode": "t2i" | "edit", "prompt": "...", "width": 2048, "height": 2048, "seed": 42,
  "steps": 2 | 3 | 6, "generation_area": "native" | "requested",
- "conditions": [{"asset_id": "..."}]}
+ "conditions": [{"asset_id": "..."}],
+ "angle": "none" | "front" | "left" | "right" | "side" | "back" | "high" | "low"}
 ```
 
 - In `edit`, refer to the images in the prompt as `<Picture 1>`, `<Picture 2>`, ... (the official convention; long,
   specific instructions work well).
 - `width` / `height` are rounded to multiples of 32. The upper limit is `H3IMG_MAX_PIXELS` (default 4096²).
 - Changing `steps` in a request swaps the transformer (cache load ~12 s).
+- `angle` (`edit` only, default `none`) redraws the reference from another camera angle: front / three-quarter facing left /
+  three-quarter facing right / side profile / from behind / high angle / low angle. At generation the server appends the
+  angle's English instruction plus a "keep the same subject and place" sentence to the prompt, so `prompt` may be empty
+  (the history's `request.prompt` stays as typed). Left/right are as seen in the picture; low angle becomes a full-body shot.
+  The sentences are in `app/angles.py` (the same ones as YUZU Creator Studio).
 
 ## Writing prompts (the official guidance)
 

@@ -3,6 +3,7 @@
 API(非同期ジョブ方式。diffusers-movie-server のバックエンド版と同一):
   GET  /api/health           {status, model, loaded, ...}
   GET  /api/status           health + engine 状態 + busy
+  GET  /api/angles           edit のアングル一覧(id と画面の名前 ja / en)
   POST /api/assets           参照画像アップロード → {id, kind, filename, size}
   DELETE /api/assets/{id}    アップロードした参照画像を削除(実行中のジョブが使っていれば 409)
   POST /api/jobs             生成ジョブ投入(202)→ JobResponse
@@ -31,6 +32,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
+from . import angles
 from .config import STEP_PRESETS, settings
 from .engine import Engine
 from .enhance import EnhanceConnectionError, EnhanceError, EnhanceUnavailable, PromptEnhancer
@@ -78,6 +80,12 @@ def status():
             "default_steps": settings.default_steps, "steps_available": sorted(STEP_PRESETS),
             "default_generation_area": settings.default_generation_area,
             "llm": enhancer.probe()}
+
+
+@app.get("/api/angles")
+def api_angles():
+    """edit のアングル一覧(id と画面の名前)。生成のときに足す英語の文は app/angles.py にあり、ここでは返さない。"""
+    return {"angles": angles.public_list(), "default": angles.ANGLE_NONE}
 
 
 @app.get("/api/llm/check")

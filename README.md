@@ -266,7 +266,7 @@ H3IMG_VRAM_FALLBACK=0 ./run.sh
 選ばれたプロファイルは起動ログ(`VRAM profile: ...`)、`/api/status` の `engine.profile`、ジョブ結果の `profile` で
 確認できます。`auto` の各項目は予算から決まり、明示した項目はそれより優先されます。
 
-ブラウザ UI: モード(t2i / 参照編集)、プロンプト、サイズ、steps、キャンバス、seed、参照画像(最大 16 枚)、
+ブラウザ UI: モード(t2i / 参照編集)、プロンプト、サイズ、steps、キャンバス、seed、参照画像(最大 16 枚)、アングル(参照編集だけ)、
 履歴、ダウンロード、削除。
 
 API(非同期ジョブ方式):
@@ -282,16 +282,22 @@ API(非同期ジョブ方式):
 | GET | `/api/health` / `/api/status` | 状態。`/api/status` の `llm` にプロンプト拡張用 LLM の接続状態(`configured` / `ok` / `detail` / `latency_ms` / `models`、30 秒キャッシュ) |
 | DELETE | `/api/assets/{id}` | アップロードした参照画像を削除(UI の × / 「参照をすべて取り消す」が呼ぶ。実行中・待機中のジョブが使っていれば 409) |
 | GET | `/api/llm/check` | LLM の疎通確認(キャッシュを使わず今すぐ `GET <base_url>/models` を叩く)。UI の「LLM 確認」 |
+| GET | `/api/angles` | `edit` のアングル一覧 `{angles: [{id, ja, en}], default: "none"}`。UI の「アングル」 |
 
 ```json
 {"mode": "t2i" | "edit", "prompt": "...", "width": 2048, "height": 2048, "seed": 42,
  "steps": 2 | 3 | 6, "generation_area": "native" | "requested",
- "conditions": [{"asset_id": "..."}]}
+ "conditions": [{"asset_id": "..."}],
+ "angle": "none" | "front" | "left" | "right" | "side" | "back" | "high" | "low"}
 ```
 
 - `edit` はプロンプト中で `<Picture 1>`, `<Picture 2>` … と参照します(本家の流儀。長く具体的な指示が効きます)。
 - `width` / `height` は 32 の倍数に丸められます。上限は `H3IMG_MAX_PIXELS`(既定 4096²)。
 - `steps` をリクエストで変えると transformer を差し替えます(キャッシュ読込 ~12s)。
+- `angle`(`edit` だけ、既定 `none`)は参照画像を別の向きから描き直します。正面 / 斜め・左向き / 斜め・右向き / 真横 / 後ろ姿 /
+  見下ろし / 見上げ。生成のときにサーバーがアングルの英語の指示と「被写体・場所を保つ」文をプロンプトの後ろに足すので、
+  `prompt` は空でも構いません(履歴の `request.prompt` は入力したままです)。左右は絵から見た向き、見上げは全身の絵になります。
+  文は `app/angles.py`(YUZU Creator Studio と同じもの)。
 
 ## プロンプトの書き方(本家の方針)
 

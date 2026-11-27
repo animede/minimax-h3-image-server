@@ -16,6 +16,7 @@ from typing import Any
 
 from PIL import Image
 
+from .angles import ANGLE_NONE
 from .config import Settings
 from .engine import Engine, Interrupted
 from .schemas import GenerateRequest
@@ -74,6 +75,8 @@ class JobManager:
             raise ValueError("edit には参照画像(conditions)が 1 件以上必要です")
         if request.mode == "t2i" and request.conditions:
             raise ValueError("t2i は参照画像を受け付けません(編集は mode=edit)")
+        if request.mode == "t2i" and request.angle != ANGLE_NONE:
+            raise ValueError("angle は edit だけです(t2i は none)")
         job = Job(id=uuid.uuid4().hex, request=request)
         self._queue.put_nowait(job)  # 満杯なら queue.Full → main.py が 429 に変換
         with self._lock:

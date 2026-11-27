@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .angles import ANGLE_NONE, ANGLES
 
 
 class ConditionInput(BaseModel):
@@ -13,7 +15,8 @@ class GenerateRequest(BaseModel):
     """t2i: テキストのみ。edit: 参照画像 1〜16 枚(プロンプト中で <Picture 1> … と参照)。"""
 
     mode: Literal["t2i", "edit"] = "t2i"
-    prompt: str = Field(..., min_length=1, max_length=8000)
+    # edit でアングルを選んだときだけ空でよい(アングルの指示だけで描き直す)
+    prompt: str = Field(..., max_length=8000)
     width: int = Field(2048, ge=256, le=8192)
     height: int = Field(2048, ge=256, le=8192)
 
@@ -27,6 +30,22 @@ class GenerateRequest(BaseModel):
     # native = 最低 4MP で生成して縮小(モデル推奨)、requested = 要求サイズで生成(高速)
     generation_area: Literal["native", "requested"] | None = None
     conditions: list[ConditionInput] = Field(default_factory=list, max_length=16)
+    # edit だけ。生成のときにアングルの英語の指示をプロンプトの後ろに足す(app/angles.py)
+    angle: str = ANGLE_NONE
+
+    @field_validator("angle", mode="before")
+    @classmethod
+    def _check_angle(cls, v):
+        aid = str(v or ANGLE_NONE).strip() or ANGLE_NONE
+        if aid not in ANGLES:
+            raise ValueError(f"angle は {' / '.join(ANGLES)} のいずれかです")
+        return aid
+
+    @model_validator(mode="after")
+    def _prompt_or_angle(self):
+        if not self.prompt and not (self.mode == "edit" and self.angle != ANGLE_NONE):
+            raise ValueError("prompt を入力してください(空でよいのは edit でアングルを選んだときだけ)")
+        return self
 
     @field_validator("width", "height")
     @classmethod

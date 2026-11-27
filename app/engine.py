@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 
 from . import pruned_image
+from .angles import apply_angle
 from .config import STEP_PRESETS, TEXT_ENCODER_LAYER, Settings
 
 logger = logging.getLogger("h3image.engine")
@@ -669,7 +670,8 @@ class Engine:
 
     def _generate_locked(self, req, images, progress, cancel, steps: int, area: str) -> tuple:
         self._load_locked(steps)
-        kw = dict(prompt=req.prompt, height=req.height, width=req.width, output="images")
+        prompt = apply_angle(req.prompt, req.angle) if req.mode == "edit" else req.prompt
+        kw = dict(prompt=prompt, height=req.height, width=req.width, output="images")
         if area == "requested":
             kw["min_generation_area"] = 1024  # 4MP 最低キャンバスを無効化(要求サイズで生成)
         if images:
