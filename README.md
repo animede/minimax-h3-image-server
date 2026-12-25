@@ -43,7 +43,7 @@ diffusers(main)ベース、コードは MIT ライセンス。
 | 部品 | 常駐 | 備考 |
 |---|---|---|
 | transformer(int8wo + AdaLN テーブル)+ VAE | **~19GB** | 生成時 peak 20.8GB(1024²)〜21.4GB(2048² 編集)。実測は 4096² 未確認 |
-| text_encoder(Qwen3-VL-32B、nf4・51 層) | **~17GB** | 2 枚目の GPU があれば自動でそちらへ(`H3IMG_TE_DEVICE`) |
+| text_encoder(Qwen3-VL-32B、nf4・51 層) | **~17GB** | 2 枚目の GPU に約 18.6GB の空きがあれば自動でそちらへ(`H3IMG_TE_DEVICE`) |
 
 構成は **VRAM 予算から自動で選びます**。予算は「`H3IMG_VRAM_GB`(既定 `auto` = GPU の総容量)」と
 「ロード時の実際の空き − 予備 1GB(`H3IMG_VRAM_RESERVE_GB`、画面表示や他のアプリの分)」の小さい方です。
@@ -59,7 +59,8 @@ diffusers(main)ベース、コードは MIT ライセンス。
 ホスト RAM の `file` は text_encoder の原本をピン留めせず、層ごとにファイルから直接読んで流す設定で、搭載 RAM 48GB
 未満の PC では既定で選ばれます([下記](#vram-の予備とram-の少ない-pc-向けの設定))。
 
-- GPU が 2 枚あれば TE は既定で 2 枚目に置きます(`H3IMG_TE_GPU`)。使う GPU は `H3IMG_GPU=1` のように番号で指定。
+- GPU が 2 枚あり、2 枚目に TE が丸ごと入る空き(約 18.6GB = 17.6GB + 予備 1GB)があれば、TE は既定で 2 枚目に置きます
+  (`H3IMG_TE_GPU`)。足りなければ(16GB × 2 枚など)1 枚目だけを使い、上の表の構成で動きます。使う GPU は `H3IMG_GPU=1` のように番号で指定。
 - 生成中に CUDA OOM が起きたら(ロード後に他のプロセスが VRAM を取った等)、**一段下のプロファイルへ自動で下げて
   やり直します**(`H3IMG_VRAM_FALLBACK=0` で無効)。
 - `H3IMG_TRANSFORMER_QUANT` / `H3IMG_TE_STREAM` / `H3IMG_TRANSFORMER_STREAM` を明示すると予算より優先します。
@@ -228,7 +229,7 @@ H3IMG_STEPS=6 ./run.sh          # 既定ステップを 6 に
 # 使う GPU を番号で指定(transformer を GPU1 に、TE も同じ GPU に)
 H3IMG_GPU=1 H3IMG_TE_GPU=1 ./run.sh
 
-# GPU が 2 枚: transformer は GPU0、TE は GPU1(2 枚あればこれが既定)
+# GPU が 2 枚: transformer は GPU0、TE は GPU1(GPU1 に約 18.6GB の空きがあればこれが既定)
 H3IMG_GPU=0 H3IMG_TE_GPU=1 ./run.sh
 
 # 予算を指定: 96GB の GPU でも 16GB 級の構成(W4A8 + TE ストリーミング)で動かす
@@ -246,7 +247,7 @@ H3IMG_VRAM_FALLBACK=0 ./run.sh
 
 | 指定 | 選択肢 | 意味 |
 |---|---|---|
-| `H3IMG_GPU` / `H3IMG_TE_GPU` | GPU 番号 | transformer / text_encoder を置く GPU。TE 未指定なら 2 枚目があればそちら |
+| `H3IMG_GPU` / `H3IMG_TE_GPU` | GPU 番号 | transformer / text_encoder を置く GPU。TE 未指定なら、2 枚目に約 18.6GB の空きがあればそちら |
 | `H3IMG_VRAM_GB` | `auto` / 数値 | 予算。`auto` = GPU 総容量。実際の空きと小さい方で下表のプロファイルを選ぶ |
 | `H3IMG_TRANSFORMER_QUANT` | `auto` / `int8wo` / `ck-w4a8` | transformer の量子化(19GB / 11GB) |
 | `H3IMG_TE_STREAM` | `auto` / `0` / `1` | text_encoder の層ストリーミング(常駐 17GB → 0.3GB) |
@@ -366,7 +367,7 @@ system prompt とし、さらに上記 skill のガイド本文(`references/t2i-
 | `H3IMG_TRANSFORMER_QUANT` | auto | transformer の量子化(`int8wo` 19GiB / `ck-w4a8` ~11GB)。auto = プロファイルに従う |
 | `H3IMG_TE_STREAM` | auto | text_encoder の層ストリーミング(+ lm_head 削除・埋め込み CPU 化・VAE スワップ)。0 / 1 で明示 |
 | `H3IMG_TRANSFORMER_STREAM` | auto | transformer 50 ブロックのストリーミング(8GB 級)。0 / 1 で明示 |
-| `H3IMG_GPU` / `H3IMG_TE_GPU` | 0 /(2 枚あれば 1) | transformer / text_encoder を置く GPU 番号(`H3IMG_DEVICE=cuda:N` / `H3IMG_TE_DEVICE` でも可) |
+| `H3IMG_GPU` / `H3IMG_TE_GPU` | 0 /(2 枚目に約 18.6GB の空きがあれば 1) | transformer / text_encoder を置く GPU 番号(`H3IMG_DEVICE=cuda:N` / `H3IMG_TE_DEVICE` でも可) |
 | `H3IMG_VRAM_GB` | auto | VRAM 予算(GB)。auto = GPU の総容量。実際の空きと小さい方で 48gb / 32gb / 16gb / 8gb プロファイルを選ぶ |
 | `H3IMG_VRAM_FALLBACK` | 1 | 生成中の CUDA OOM で一段下のプロファイルへ自動で下げてやり直す |
 | `H3IMG_VRAM_RESERVE_GB` | 1.0 | 予算から差し引いて必ず空けておく VRAM(画面表示・他のアプリ用) |
@@ -461,7 +462,7 @@ attention と FF の Linear 312 層(50 ブロック × 6 + token refiner 2 × 6)
 
 - 50 層にすると最終 norm 後の値になって条件付けが変わるため、**51 層が正解**です。
 - エンコードは 1 回 0.1〜0.5 秒しか掛からないので、速度への影響はほぼありません。
-- 2 枚目の GPU があれば text_encoder だけそちらに置き、`hidden_states[50]` だけをホスト経由で
+- 2 枚目の GPU に空きがあれば text_encoder だけそちらに置き、`hidden_states[50]` だけをホスト経由で
   transformer 側へ渡します(GPU 間 P2P コピーが黙って全ゼロを返す環境があったため、直接コピーは使いません)。
 
 ### 4. pDMD 2-step LoRA で 6 step → 3 step(速度 1.7 倍、品質ほぼ同等)

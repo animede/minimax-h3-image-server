@@ -3,7 +3,7 @@
 構成(README「低 VRAM 化・高速化の方法」「調査・実測の記録」参照):
 - transformer: AdaLN 事前計算テーブル + torchao int8wo(app/pruned_image.py)。steps 2/3 は pDMD
   LoRA をマージ済みの別キャッシュ。常駐 ~19GB、1024² 1.8s / 2048² 4.1s(3-step)。
-- text_encoder: H3 動画用 prequant(nf4・51層、17GB)を流用。GPU が 2 枚あれば cuda:1 へ置き、
+- text_encoder: H3 動画用 prequant(nf4・51層、17GB)を流用。GPU が 2 枚あり、2 枚目に丸ごと入る空きがあれば cuda:1 へ置き、
   hidden_states[50] だけをホスト経由で戻す(このマシンは GPU 間 P2P コピーが黙って全ゼロを返す)。
 - VAE: bf16 2.3GB。
 """
@@ -88,6 +88,9 @@ PROFILES: tuple[Profile, ...] = (
 )
 VAE_GPU_GB = 1.45               # VAE を GPU に常駐させるのに要る量(重み 1.42GB)
 TE_PINNED_MIN_HOST_GB = 48.0    # TE_HOST=auto でピン留め(速い)を選ぶホスト RAM の下限。未満は mmap(必須 RAM が約 13GB 少ない)
+# TE を 2 枚目の GPU に丸ごと置くのに要る空き(予備 H3IMG_VRAM_RESERVE_GB は別)。torch の割り当て peak の実測 + 0.3GB
+# (t2i 16.5 / 1024² の参照 1 枚 16.75 / 3 枚 17.25)。16GB の GPU には入らない
+TE_SPLIT_GB = 17.6
 EMBED_GPU_GB = 1.5              # 埋め込み表(bf16 1.45GB)を GPU に置くのに要る量
 
 
@@ -96,10 +99,9 @@ class Engine:
         self.s = settings
         self.lock = threading.Lock()         # ロード/解放/生成の直列化
         self.device = torch.device(settings.device)
-        if settings.te_device:
-            self.te_device = torch.device(settings.te_device)
-        else:
-            self.te_device = torch.device("cuda:1") if torch.cuda.device_count() > 1 else self.device
+        # 指定が無ければ、ロードのたびに 2 枚目の GPU の空きを見て決める(_pick_te_device)
+        self.te_device = torch.device(settings.te_device) if settings.te_device else self.device
+        self._te_same_gpu = False                 # 2 枚目に置いた TE が OOM したので、以後は同じ GPU に置く
         self.pipe = None
         self.te = None
         self.vae = None
@@ -124,7 +126,7 @@ class Engine:
             "vram_budget_gb": self.s.vram_gb,
             "transformer_quant": self.profile.quant if self.profile else self.s.transformer_quant,
             "device": str(self.device),
-            "te_device": str(self.te_device),
+            "te_device": str(self.te_device) if self.s.te_device or self.profile else None,   # None = ロード時に決まる
             "te_loaded": self.te is not None,
             "te_streamed": self.te_streamed,
             "transformer_streamed": self.transformer_streamed,
@@ -220,7 +222,27 @@ class Engine:
         requested = float(self.s.vram_gb) if self.s.vram_gb != "auto" else total_gb
         return min(requested, free_gb - self.s.vram_reserve_gb), requested, free_gb
 
+    def _pick_te_device(self) -> torch.device:
+        """TE を置く GPU。指定があればそれ。無ければ、2 枚目の GPU に TE が丸ごと入る空きがあるときだけ 2 枚目、
+        無ければ transformer と同じ GPU(構成に応じて層ごとに流す)。以前は空きを見ずに 2 枚目へ置いていて、
+        16GB × 2 枚では TE のロードが必ず OOM になった(h3-creator-studio の Issue #4)。"""
+        if self.s.te_device:
+            return torch.device(self.s.te_device)
+        second = torch.device("cuda:1")
+        if self._te_same_gpu or torch.cuda.device_count() < 2 or second == self.device:
+            return self.device
+        need = TE_SPLIT_GB + self.s.vram_reserve_gb
+        free = torch.cuda.get_device_properties(second).total_memory / 2**30
+        if free >= need:      # 総容量で足りないときは空きを聞かない(聞くと、使わない GPU に CUDA コンテキストができる)
+            free = torch.cuda.mem_get_info(second)[0] / 2**30
+        if free >= need:
+            return second
+        logger.info("text_encoder: %s は %.1fGB しか使えず、丸ごと置くのに要る %.1fGB に足りないので、%s に置きます",
+                    second, free, need, self.device)
+        return self.device
+
     def _resolve_profile(self) -> Profile:
+        self.te_device = self._pick_te_device()
         budget, requested, free_gb = self._vram_budget_gb()
         split = self.te_device != self.device
         chosen = PROFILES[-1]
@@ -626,10 +648,25 @@ class Engine:
         logger.info("unloaded: %s", freed)
         return {"freed": freed}
 
-    def _fallback_after_oom(self, where: str) -> bool:
-        """OOM 後に一段下の構成へ下げる。下げられなければ False。"""
+    def _te_oom_count(self) -> int:
+        """TE を別 GPU に自動で置いているとき、その GPU で起きた OOM の累計。それ以外は 0(置き場所を変えても直らない)。"""
+        if self.s.te_device or self.te_device == self.device:
+            return 0
+        return torch.cuda.memory_stats(self.te_device).get("num_ooms", 0)
+
+    def _fallback_after_oom(self, where: str, te_oom: bool = False) -> bool:
+        """OOM 後に一段下の構成へ下げる。下げられなければ False。te_oom = 別 GPU に置いた TE の側で起きた:
+        transformer の構成を下げても直らないので、TE を同じ GPU に戻して構成を選び直す。"""
         if not self.s.vram_fallback or self.profile is None:
             return False
+        if te_oom:
+            prev, te_prev = self.profile.name, self.te_device
+            self._unload_locked()
+            self._te_same_gpu = True
+            self.profile = self._resolve_profile()
+            logger.warning("CUDA OOM (%s、text_encoder の %s): text_encoder を %s に移し、構成を %s -> %s にしてやり直します",
+                           where, te_prev, self.te_device, prev, self.profile.name)
+            return True
         idx = next(i for i, p in enumerate(PROFILES) if p.name == self.profile.name)
         if idx + 1 >= len(PROFILES):
             return False
@@ -651,21 +688,23 @@ class Engine:
         with self.lock:
             if req.width * req.height > self.s.max_pixels:
                 raise ValueError(f"width*height が上限 {self.s.max_pixels} px を超えています")
-            for attempt in range(len(PROFILES)):
+            for attempt in range(len(PROFILES) + 1):      # 構成の段数 + TE を同じ GPU に戻す 1 回
                 err = None
+                te_ooms = self._te_oom_count()
                 try:
                     return self._generate_locked(req, images, progress, cancel, steps, area)
                 except torch.cuda.OutOfMemoryError as exc:
                     err = exc
                 # except ブロックの外で処理する: 例外のトレースバックがパイプライン内部のフレーム(旧 transformer や
                 # 途中の latents への参照)を掴んだままだと、unload しても VRAM が解放されない(実測 +13GB 残留)。
+                te_oom = self._te_oom_count() > te_ooms
                 can_fallback = self.s.vram_fallback and self.profile is not None \
-                    and self.profile.name != PROFILES[-1].name
+                    and (te_oom or self.profile.name != PROFILES[-1].name)
                 if not can_fallback:
                     raise err
                 del err
                 torch.cuda.empty_cache()
-                self._fallback_after_oom("generate")
+                self._fallback_after_oom("generate", te_oom)
             raise RuntimeError("unreachable")
 
     def _generate_locked(self, req, images, progress, cancel, steps: int, area: str) -> tuple:

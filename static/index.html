@@ -327,7 +327,7 @@ async function loadStatus() {
     $("hdr-status").textContent = s.loaded ? "ロード済 (steps " + s.steps + ")" : "未ロード(初回生成時にロード、約 30 秒)";
     $("enhance").disabled = !s.prompt_enhancer; $("enhance").title = s.prompt_enhancer ? "公式 PE ルールで英語の詳細プロンプトへ変換" : "LLM 未設定(H3IMG_LLM_BASE_URL / H3IMG_LLM_MODEL)";
     renderLlm(s.llm);
-    $("server-info").textContent = "既定 steps " + s.default_steps + " / キャンバス " + s.default_generation_area + " / device " + s.engine.device + " / TE " + s.engine.te_device;
+    $("server-info").textContent = "既定 steps " + s.default_steps + " / キャンバス " + s.default_generation_area + " / device " + s.engine.device + " / TE " + (s.engine.te_device || "自動(ロード時に決定)");
   } catch (e) { $("hdr-status").textContent = "status 取得失敗"; }
 }
 async function loadAngles() {

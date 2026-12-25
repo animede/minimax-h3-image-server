@@ -47,7 +47,7 @@ Built on diffusers (main). Code is MIT-licensed.
 | Component | Resident | Notes |
 |---|---|---|
 | transformer (int8wo + AdaLN table) + VAE | **~19GB** | Peak during generation 20.8GB (1024²) to 21.4GB (2048² edit). 4096² not measured |
-| text_encoder (Qwen3-VL-32B, nf4, 51 layers) | **~17GB** | Placed on a second GPU automatically if one exists (`H3IMG_TE_GPU`) |
+| text_encoder (Qwen3-VL-32B, nf4, 51 layers) | **~17GB** | Placed on a second GPU automatically if it has about 18.6GB free (`H3IMG_TE_GPU`) |
 
 **The configuration is chosen automatically from a VRAM budget.** The budget is the smaller of `H3IMG_VRAM_GB`
 (default `auto` = the GPU's total memory) and "the actual free memory at load time minus a 1GB reserve"
@@ -64,7 +64,9 @@ startup runs the 16GB-class configuration even on a large GPU.
 `file` reads the text encoder layer by layer straight from the file instead of pinning it in RAM; it is selected by default on PCs
 with less than 48GB of RAM ([details below](#vram-reserve-and-a-setting-for-pcs-with-little-ram)).
 
-- With two GPUs, the TE goes to the second one by default (`H3IMG_TE_GPU`). Choose the GPU by index, e.g.
+- With two GPUs, the TE goes to the second one by default if the whole TE fits there (about 18.6GB free = 17.6GB + 1GB
+  reserve; `H3IMG_TE_GPU`). If it does not (for example 2x 16GB), only the first GPU is used, with a profile from the table
+  above. Choose the GPU by index, e.g.
   `H3IMG_GPU=1`.
 - If a CUDA OOM happens during generation (for example another process took VRAM after loading), the server
   **automatically steps down one profile and retries** (`H3IMG_VRAM_FALLBACK=0` disables this).
@@ -238,7 +240,7 @@ process takes VRAM after loading and generation hits an OOM, the server steps do
 # Choose the GPU by index (transformer on GPU1, TE on the same GPU)
 H3IMG_GPU=1 H3IMG_TE_GPU=1 ./run.sh
 
-# Two GPUs: transformer on GPU0, TE on GPU1 (the default when two GPUs exist)
+# Two GPUs: transformer on GPU0, TE on GPU1 (the default when GPU1 has about 18.6GB free)
 H3IMG_GPU=0 H3IMG_TE_GPU=1 ./run.sh
 
 # Set the budget: run the 16GB-class configuration (W4A8 + TE streaming) even on a 96GB GPU
@@ -256,7 +258,7 @@ H3IMG_VRAM_FALLBACK=0 ./run.sh
 
 | Option | Values | Meaning |
 |---|---|---|
-| `H3IMG_GPU` / `H3IMG_TE_GPU` | GPU index | GPU for the transformer / text encoder. Without `H3IMG_TE_GPU`, a second GPU is used if present |
+| `H3IMG_GPU` / `H3IMG_TE_GPU` | GPU index | GPU for the transformer / text encoder. Without `H3IMG_TE_GPU`, a second GPU is used if it has about 18.6GB free |
 | `H3IMG_VRAM_GB` | `auto` / number | The budget. `auto` = the GPU's total memory; the smaller of this and (free − reserve) selects the profile below |
 | `H3IMG_TRANSFORMER_QUANT` | `auto` / `int8wo` / `ck-w4a8` | Transformer quantization (19GB / 11GB) |
 | `H3IMG_TE_STREAM` | `auto` / `0` / `1` | Text-encoder layer streaming (resident 17GB → 0.3GB) |
@@ -382,7 +384,7 @@ are fetched into `models/prompts/` from the PE repository and GitHub on first us
 |---|---|---|
 | `H3IMG_HOST` / `H3IMG_PORT` | 127.0.0.1 / 8633 | Listen address and port |
 | `H3IMG_STEPS` | 3 | Default step count (2 / 3 / 6) |
-| `H3IMG_GPU` / `H3IMG_TE_GPU` | 0 / (1 if two GPUs) | GPU index for the transformer / text encoder (`H3IMG_DEVICE=cuda:N` / `H3IMG_TE_DEVICE` also work) |
+| `H3IMG_GPU` / `H3IMG_TE_GPU` | 0 / (1 if the second GPU has about 18.6GB free) | GPU index for the transformer / text encoder (`H3IMG_DEVICE=cuda:N` / `H3IMG_TE_DEVICE` also work) |
 | `H3IMG_VRAM_GB` | auto | VRAM budget (GB). auto = the GPU's total memory; the smaller of this and (free − reserve) selects the profile |
 | `H3IMG_VRAM_RESERVE_GB` | 1.0 | VRAM always left free (for the display and other applications) |
 | `H3IMG_VRAM_FALLBACK` | 1 | Step down one profile and retry on a CUDA OOM during generation |
@@ -485,7 +487,7 @@ VRAM and 1GB of RAM, and the tensor values are bit-identical (verified).
 - With 50 layers the value would be taken after the final norm and the conditioning would change, so **51 layers is
   correct**.
 - Encoding takes only 0.1–0.5 s per call, so speed is essentially unaffected.
-- With a second GPU, only the text encoder goes there and only `hidden_states[50]` is passed to the transformer side
+- With enough room on a second GPU, only the text encoder goes there and only `hidden_states[50]` is passed to the transformer side
   through the host (in one environment a direct GPU-to-GPU P2P copy silently returned all zeros, so direct copies are
   not used).
 
